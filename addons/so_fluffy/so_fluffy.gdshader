@@ -17,6 +17,10 @@ uniform sampler2D turbulence_texture : filter_linear;
 uniform float turbulence_strength = 0.5;
 uniform sampler2D jitter_texture : filter_linear;
 uniform float jitter_strength = 0;
+uniform bool curls_enabled = true;
+uniform float curls_twist = 24.0;
+uniform float curls_fill = 0.7853981634;
+
 
 
 uniform vec3 color: source_color;
@@ -71,6 +75,30 @@ mat3 basis_from_euler(vec3 e) {
 	return ry * rx * rz;
 }
 
+// fast atan2 approximation, returns an angle in the range -PI..PI
+// @see https://www.shadertoy.com/view/WtyyWD
+float atan2_approximation2( float x, float y ) {
+	if ( x == 0.0f ) {
+		if ( y > 0.0f ) return PI/2.0;
+		if ( y == 0.0f ) return 0.0f;
+		return -PI/2.0;
+	}
+	float atan;
+	float z = y/x;
+	if ( abs( z ) < 1.0f ) {
+		atan = z/(1.0f + 0.28f*z*z);
+		if ( x < 0.0f ) {
+			if ( y < 0.0f ) return atan - PI;
+			return atan + PI;
+		}
+	}
+	else {
+		atan = PI/2.0 - z/(z*z + 0.28f);
+		if ( y < 0.0f ) return atan - PI;
+	}
+	return atan;
+}
+
 void vertex() {	
 	vec3 physics_pos_offset_world = (vec4(physics_pos_offset * physics_h, 0.0) * MODEL_MATRIX).xyz * h * 0.2;
 	vec3 direction = static_direction_local + (vec4(static_direction_world, 0.0) * MODEL_MATRIX).xyz;
@@ -98,8 +126,13 @@ void fragment() {
 	}
 	
 	// density noise
-	float len = scruffiness <= 0.0 ? 1.0 : pow(gold_noise(floor(xy * 1024.0)), scruffiness);
-		
+	float noise = 0.0;
+	
+	if (scruffiness > 0.0 || curls_enabled) {
+		noise = gold_noise(floor(xy * 1024.0));
+	}
+	float len = scruffiness <= 0.0 ? 1.0 : pow(noise, scruffiness);
+	
 	if(use_heightmap_texture) {
 		vec3 val = texture(heightmap_texture, UV).rgb; // sample heightmap length texture at original UV - we don't care how far the strand has been displaced
 		len *= val.r;
@@ -107,7 +140,8 @@ void fragment() {
 	
 	// calculate distance of current pixel from center of texture pixel
 	vec2 center = vec2(0.5, 0.5);
-	float relDist = length(fract(xy * ts) - center) / thickness_scale * 2.0;
+	vec2 center_offset = fract(xy * ts) - center;
+	float relDist = length(center_offset) / thickness_scale * 2.0;
 	
 	float thickness;
 	if(use_thickness_curve) {
@@ -116,8 +150,14 @@ void fragment() {
 		thickness = h;
 	}
 	
+	// calculate curls - circle segments and angle offsets
+	bool curl = true;
+	if (curls_enabled) {
+		float a = mod(atan2_approximation2(center_offset.y, center_offset.x) + h * curls_twist + noise * 1024.0, 2.0 * PI);
+		curl = a > 0.0 && a < curls_fill;
+	}
 	
-	if((len - thickness >= relDist && h < len || (render_skin && h == 0.0))) {
+	if(curl && (len - thickness >= relDist && h < len || (render_skin && h == 0.0))) {
 		if(!FRONT_FACING) NORMAL = -NORMAL;
 		vec3 col = color;
 		

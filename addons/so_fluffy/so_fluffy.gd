@@ -136,6 +136,30 @@ var thickness_scale: float = 1.5:
 		thickness_scale = v
 		setup_materials()
 
+
+@export_subgroup("Curls")
+
+## Turn curls rendering on or off. Curls are quite expensive to render.
+@export var curls_enabled: bool = false:
+	set(v):
+		curls_enabled = v
+		setup_materials()
+		notify_property_list_changed()
+
+@export_range(0, 128, 0.01, "or_greater")
+var curls_twist: float = 48.0:
+	set(v):
+		curls_twist = v
+		setup_materials()
+
+@export_range(0, 2 * PI, 0.01, "or_greater")
+var curls_fill: float = PI / 4.0:
+	set(v):
+		curls_fill = v
+		setup_materials()
+		
+
+
 @export_subgroup("Turbulence and Jitter")
 
 ## Noise texture to overlay displacement turbulence on the fur. Best provided as a normal map.
@@ -334,6 +358,9 @@ func _validate_property(property: Dictionary):
 	# hide/show emission section details
 	if property.name in ["emission_color", "emission_energy_multiplier", "emission_texture"] and !use_emission:
 			property.usage = PROPERTY_USAGE_NO_EDITOR
+	# hide/show curls section details
+	if property.name in ["curls_twist", "curls_fill"] and !curls_enabled:
+		property.usage = PROPERTY_USAGE_NO_EDITOR
 	# hide/show physics section details
 	if property.name in ["physics_preview", "gravity", "spring_constant", "mass", "damping", "stretch"] and !physics_enabled:
 		property.usage = PROPERTY_USAGE_NO_EDITOR
@@ -471,6 +498,8 @@ func update_lod_thickness() -> void:
 func setup_materials():
 	if mesh == null:
 		return
+	if shells.size() == 0:
+		create_materials()
 
 	for i in number_of_shells:
 		configure_material_for_level(shells[i], i)
@@ -490,6 +519,11 @@ func configure_material_for_level(mat: Material, level: int):
 	mat.set_shader_parameter("physics_h", pow(h, stiffness))
 	mat.set_shader_parameter("heightmap_texture", heightmap_texture)
 	mat.set_shader_parameter("use_heightmap_texture", heightmap_texture != null)
+	#curls
+	mat.set_shader_parameter("curls_enabled", curls_enabled)
+	mat.set_shader_parameter("curls_twist", curls_twist)
+	mat.set_shader_parameter("curls_fill", curls_fill)
+	# turbulence & jitter
 	mat.set_shader_parameter("turbulence_texture", turbulence_texture)
 	mat.set_shader_parameter("turbulence_strength", turbulence_strength)
 	mat.set_shader_parameter("turbulence_falloff", pow(1.0 - h * 0.5, turbulence_strength))
@@ -585,7 +619,10 @@ func _physics_process(delta):
 
 # calculate spring physics for linear movement
 func linear_spring_physics(delta: float):
-	if !physics_enabled: return
+	if !physics_enabled:
+		return
+	if shells.size() == 0:
+		return
 	if Engine.is_editor_hint() and (!physics_preview || !preview_in_editor): return
 	# calculate compound linear forces acting on the shells
 	var f = gravity
@@ -620,6 +657,8 @@ func short_angle(a):
 # calculate spring physics for rotational movement
 func rotational_spring_physics(delta: float):
 	if !physics_enabled:
+		return
+	if shells.size() == 0:
 		return
 	if Engine.is_editor_hint() and (!physics_preview || !preview_in_editor):
 		return
