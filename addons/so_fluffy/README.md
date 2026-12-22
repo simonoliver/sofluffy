@@ -115,6 +115,10 @@ This setting does not affect runtime behaviour - fur rendering is always enabled
 
 Indices of surfaces to apply fur to. If empty, fur is applied to the entire mesh as a single overlay Material. Otherwise, fur is applied only to the specified surfaces.
 
+Use target surfaces if other code changes the geometry's Material Overlay (e.g. a highlight effect), as replacing the overlay removes fur that is attached to it. Fur is added after the surface override material. If the surface has no override, the fur replaces the mesh's own material, so either set an override or enable Render Skin.
+
+In game, an existing material is copied before fur is attached to it, so that other meshes sharing the material are not affected. Changes made to the original material afterwards do not show on the furry mesh. The original is put back when the fur is removed.
+
 ## Performance and LODs
 
 ### Number of shells
@@ -177,7 +181,7 @@ Uniformly scales up th thickness of all strands. Thicker strands give the visual
 
 #### Curls Enabled
 
-Turn curls rendering on or off. Curls are quite expensive to render.
+Turn curls rendering on or off. Curls are quite expensive to render. They use a separate shader, so fur without curls does not pay for them.
 
 #### Curls Twist
 
@@ -265,6 +269,8 @@ Emission energy multiplier. Higher numbers make the emission brighter.
 Texture defining emission color. Emission color is [i]added[i] to the texture color.
 
 ## Physics
+
+Fur reacts to the global movement of the geometry, including movement of its parents. Skeletal animation does not move the fur strands.
 
 Physics offsets are passed to the shader as per-instance uniforms (`physics_pos_offset`, `physics_rot_offset`) on the geometry node. If you attach several Fur nodes to the same geometry, they share one physics state - the node that updates last wins, so give them identical physics settings.
 

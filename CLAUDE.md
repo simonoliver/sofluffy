@@ -8,7 +8,7 @@ SO FLUFFY is a Godot 4 (4.2, Forward+) editor plugin that renders shell fur. The
 
 ## Running
 
-There is no build step, test suite, or linter. `godot` is not on PATH; the binary is at `/Applications/Godot.app/Contents/MacOS/Godot`.
+There is no build step or linter. `tests/test_fur.gd` is a headless regression test: `$GODOT --headless --path . --script res://tests/test_fur.gd`. `godot` is not on PATH; the binary is at `/Applications/Godot.app/Contents/MacOS/Godot`.
 
 ```sh
 GODOT=/Applications/Godot.app/Contents/MacOS/Godot
@@ -24,11 +24,11 @@ The installed Godot is a 4.8 dev build while `project.godot` still declares 4.2.
 
 ## Architecture
 
-The whole addon is three files:
+The addon has three parts:
 
 - `so_fluffy_plugin.gd` registers the custom `Fur` node type (a plain `Node`) backed by `so_fluffy.gd`.
 - `so_fluffy.gd` is a `@tool` script. It runs in the editor as well as at runtime, so every code path must tolerate `mesh == null` and editor-only state (`Engine.is_editor_hint()`).
-- `so_fluffy.gdshader` does all the rendering. `shell_material.tres` is the template ShaderMaterial that gets duplicated per shell.
+- `so_fluffy.gdshaderinc` does all the rendering. `so_fluffy.gdshader` (straight) and `so_fluffy_curls.gdshader` (defines `FUR_CURLS`) are thin variants that include it; `configure_material_for_level()` picks one from `curls_enabled`. `shell_material.tres` is the template ShaderMaterial that gets duplicated per shell.
 
 ### Shells are a material chain, not geometry
 
@@ -39,7 +39,7 @@ The chain head is attached in one of two ways:
 - `target_surfaces` empty: appended to the end of the parent's `material_overlay` chain.
 - `target_surfaces` set (MeshInstance3D only): appended to the end of each listed surface override material's `next_pass` chain.
 
-Fur materials are tagged with the meta key `is_fur`. `remove_fur_material()` relies on that tag to cut the fur chain off without destroying user materials that precede it. Keep the tag on any material the addon creates.
+Fur materials are tagged with the meta key `is_fur`. `remove_fur_material()` relies on that tag to cut the fur chain off without destroying user materials that precede it. Keep the tag on any material the addon creates. In game, `with_fur()` attaches to a copy of an existing material (it may be shared between meshes) and `without_fur()` restores the original. `_exit_tree()` removes the fur and requests `_ready()` again, so reparenting rebuilds it.
 
 ### Property setters drive everything
 
@@ -53,7 +53,7 @@ Every exported property has a setter. Appearance and growth properties call `set
 
 ### Physics
 
-`_physics_process()` runs two independent damped springs driven by the parent's frame-to-frame translation and Euler rotation. The tip offsets go to the shader as two per-instance uniforms set on the parent geometry via `send_physics()`, which skips unchanged values. Each shell scales them by its own `physics_h` uniform, `pow(h, stiffness)`, so tips move more than roots. Never write per-shell uniforms per tick. Because instance uniforms belong to the geometry, several Fur nodes on one geometry share physics state.
+`_physics_process()` runs two independent damped springs driven by the parent's frame-to-frame global translation and its rotation around its own axes. The tip offsets go to the shader as two per-instance uniforms set on the parent geometry via `send_physics()`, which skips unchanged values. Each shell scales them by its own `physics_h` uniform, `pow(h, stiffness)`, so tips move more than roots. Never write per-shell uniforms per tick. Because instance uniforms belong to the geometry, several Fur nodes on one geometry share physics state.
 
 ### Shader details that are easy to miss
 

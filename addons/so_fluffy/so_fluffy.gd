@@ -5,6 +5,13 @@ extends Node
 # and a texture's worth of video memory each. Use "Make Unique" in the inspector to customise it for one node.
 const DEFAULT_NOISE: Texture2D = preload("res://addons/so_fluffy/turbulence_default.tres")
 
+# Curls are a separate shader, so that straight fur does not pay for them.
+const STRAIGHT_SHADER: Shader = preload("res://addons/so_fluffy/so_fluffy.gdshader")
+const CURLS_SHADER: Shader = preload("res://addons/so_fluffy/so_fluffy_curls.gdshader")
+
+# key of the material overlay in replaced_materials; surfaces use their index
+const OVERLAY_SLOT: int = -1
+
 ## Show fur in editor. Fur rendering is relatively expensive, so it is recommened to disable this when not needed.
 @export
 var preview_in_editor: bool = true:
@@ -344,13 +351,16 @@ var shells: Array[Material] = []
 # shells for current LOD
 var lod_shells: Array[Material] = []
 
+# materials that were swapped for a private copy to attach fur to, by surface index or OVERLAY_SLOT
+var replaced_materials: Dictionary[int, Material] = {}
+
 # linear spring physics state
 var previous_position: Vector3
 var spring_offset: Vector3 = Vector3.ZERO
 var spring_velocity: Vector3 = Vector3.ZERO
 
 # rotational spring physics state
-var previous_rotation: Vector3 = Vector3.ZERO
+var previous_rotation: Quaternion = Quaternion.IDENTITY
 var spring_rotation: Vector3 = Vector3.ZERO
 var spring_angular_velocity: Vector3 = Vector3.ZERO
 
@@ -372,6 +382,7 @@ func _ready():
 	mesh = get_parent()
 	clear_materials()
 	create_materials()
+	lod_step = 0
 	lod = 0
 	lod_shell_count = number_of_shells
 	apply_lod()
@@ -388,12 +399,11 @@ func clear_materials():
 	if(mesh == null):
 		return
 	if target_surfaces.size() == 0:
-		if !remove_fur_material(mesh.material_overlay):
-			mesh.material_overlay = null
+		mesh.material_overlay = without_fur(mesh.material_overlay, OVERLAY_SLOT)
 	else:
 		for i in target_surfaces:
-			if !remove_fur_material(mesh.get_surface_override_material(i)):
-				mesh.set_surface_override_material(i, null)
+			mesh.set_surface_override_material(i, without_fur(mesh.get_surface_override_material(i), i))
+	replaced_materials.clear()
 
 	for shell in shells:
 		shell.next_pass = null
@@ -403,6 +413,36 @@ func clear_materials():
 # remove fur materials when Fur node is deleted
 func _exit_tree() -> void:
 	clear_materials()
+	# grow the fur again if we come back, e.g. after the parent is moved to another node
+	request_ready()
+
+
+# the material a slot should have once the fur is gone
+func without_fur(mat: Material, slot: int) -> Material:
+	# only restore the original if nobody else has changed the slot in the meantime
+	if replaced_materials.has(slot) and mat != null and mat.has_meta("is_fur_copy"):
+		return replaced_materials[slot]
+	return mat if remove_fur_material(mat) else null
+
+
+# The material to put in a slot so that fur is rendered after whatever is already there. In game the existing
+# material is copied first: it may be shared with other meshes, which would otherwise all grow this fur.
+func with_fur(mat: Material, slot: int, fur: Material) -> Material:
+	if mat == null:
+		return fur
+	if !Engine.is_editor_hint():
+		replaced_materials[slot] = mat
+		mat = copy_material_chain(mat)
+		mat.set_meta("is_fur_copy", true)
+	assign_fur_material(mat, fur)
+	return mat
+
+
+func copy_material_chain(mat: Material) -> Material:
+	var copy: Material = mat.duplicate()
+	if mat.next_pass != null:
+		copy.next_pass = copy_material_chain(mat.next_pass)
+	return copy
 
 
 # remove fur material from the material chain. Returns false if the passed material is itself a fur material.
@@ -442,12 +482,10 @@ func create_materials():
 	mat.set_meta("is_fur", true)
 
 	if target_surfaces.size() == 0:
-		if !assign_fur_material(mesh.material_overlay, mat):
-			mesh.material_overlay = mat
+		mesh.material_overlay = with_fur(mesh.material_overlay, OVERLAY_SLOT, mat)
 	else:
 		for i in target_surfaces:
-			if !assign_fur_material(mesh.get_surface_override_material(i), mat):
-				mesh.set_surface_override_material(i, mat)
+			mesh.set_surface_override_material(i, with_fur(mesh.get_surface_override_material(i), i, mat))
 	
 	shells.append(mat)
 
@@ -458,12 +496,11 @@ func create_materials():
 		mat = new_mat
 		shells.append(mat)
 		
-	previous_position = mesh.transform.origin
-	previous_rotation = mesh.transform.basis.get_euler()
+	remember_transform()
 
 
 func apply_lod():	
-	if mesh == null:
+	if mesh == null or shells.is_empty():
 		return
 
 	lod_shells = []
@@ -499,7 +536,7 @@ func setup_materials():
 	if mesh == null:
 		return
 	if shells.size() == 0:
-		create_materials()
+		return # the fur is currently not shown
 
 	for i in number_of_shells:
 		configure_material_for_level(shells[i], i)
@@ -520,9 +557,12 @@ func configure_material_for_level(mat: Material, level: int):
 	mat.set_shader_parameter("heightmap_texture", heightmap_texture)
 	mat.set_shader_parameter("use_heightmap_texture", heightmap_texture != null)
 	#curls
-	mat.set_shader_parameter("curls_enabled", curls_enabled)
-	mat.set_shader_parameter("curls_twist", curls_twist)
-	mat.set_shader_parameter("curls_fill", curls_fill)
+	var wanted_shader: Shader = CURLS_SHADER if curls_enabled else STRAIGHT_SHADER
+	if mat.shader != wanted_shader:
+		mat.shader = wanted_shader
+	if curls_enabled:
+		mat.set_shader_parameter("curls_twist", curls_twist)
+		mat.set_shader_parameter("curls_fill", curls_fill)
 	# turbulence & jitter
 	mat.set_shader_parameter("turbulence_texture", turbulence_texture)
 	mat.set_shader_parameter("turbulence_strength", turbulence_strength)
@@ -551,6 +591,21 @@ func configure_material_for_level(mat: Material, level: int):
 	mat.set_shader_parameter("use_emission_texture", emission_texture != null)
 	mat.set_shader_parameter("emission_texture", emission_texture)	
 
+# Physics follows the global transform, so that fur also reacts when a parent (e.g. a character body) moves.
+func remember_transform() -> void:
+	if !mesh.is_inside_tree():
+		return
+	previous_position = mesh.global_position
+	if !has_zero_scale():
+		previous_rotation = mesh.global_basis.get_rotation_quaternion()
+
+
+# a mesh scaled to nothing has no usable rotation or inverse
+func has_zero_scale() -> bool:
+	# not is_zero_approx(): the determinant is the scale cubed, so it is tiny for e.g. a mesh scaled by 0.01
+	return absf(mesh.global_basis.determinant()) < 1e-15
+
+
 func init_physics():
 	spring_offset = Vector3.ZERO
 	spring_velocity = Vector3.ZERO
@@ -560,8 +615,7 @@ func init_physics():
 	if mesh == null:
 		return
 
-	previous_position = mesh.transform.origin
-	previous_rotation = mesh.transform.basis.get_euler()
+	remember_transform()
 
 	send_physics(Vector3.ZERO, Vector3.ZERO, true)
 
@@ -579,7 +633,7 @@ func send_physics(pos_offset: Vector3, rot_offset: Vector3, force: bool = false)
 func _process(_delta):
 	# LOD
 	if lod_enabled:
-		if mesh == null:
+		if mesh == null or shells.is_empty() or has_zero_scale():
 			return
 		# calculate distance from transform origin to camera		
 		var camera: Camera3D = get_viewport().get_camera_3d()
@@ -588,10 +642,10 @@ func _process(_delta):
 		
 		# use closest point on AABB for distance calculation.
 		var aabb: AABB = mesh.get_aabb()
-		var closest = closest_point_on_aabb(aabb, camera.transform.origin)
+		var closest = closest_point_on_aabb(aabb, camera.global_position)
 
 		# lod distance in the range [0, 1]	
-		var rel_dist: float = clamp((camera.transform.origin.distance_to(closest) - lod_min_distance) / (lod_max_distance - lod_min_distance), 0, 1)
+		var rel_dist: float = clamp((camera.global_position.distance_to(closest) - lod_min_distance) / (lod_max_distance - lod_min_distance), 0, 1)
 
 		# Quantise into discrete steps. Every LOD change rewires the material chain, so only switch once the
 		# distance has moved clearly past the midpoint between two steps (hysteresis) to avoid flip-flopping.
@@ -602,17 +656,14 @@ func _process(_delta):
 			lod = clamp(floor(float(lod_step) / LOD_STEPS * number_of_shells), 0, number_of_shells-1)
 
 
-func closest_point_on_aabb(aabb: AABB, p: Vector3):
-	var closest = Vector3.ZERO
-	var pos = mesh.to_global(aabb.position)
-	var end = mesh.to_global(aabb.end)
-	closest.x = clamp(p.x, pos.x, end.x)
-	closest.y = clamp(p.y, pos.y, end.y)
-	closest.z = clamp(p.z, pos.z, end.z)
-	return closest
-	
+# closest point to p on the mesh's bounding box, in world space. Clamped in mesh space, where the box is axis-aligned.
+func closest_point_on_aabb(aabb: AABB, p: Vector3) -> Vector3:
+	return mesh.to_global(mesh.to_local(p).clamp(aabb.position, aabb.end))
 
-func _physics_process(delta):	
+
+func _physics_process(delta):
+	if mesh == null or shells.is_empty() or has_zero_scale():
+		return
 	linear_spring_physics(delta)
 	rotational_spring_physics(delta)
 
@@ -621,14 +672,12 @@ func _physics_process(delta):
 func linear_spring_physics(delta: float):
 	if !physics_enabled:
 		return
-	if shells.size() == 0:
-		return
 	if Engine.is_editor_hint() and (!physics_preview || !preview_in_editor): return
 	# calculate compound linear forces acting on the shells
 	var f = gravity
 		
 	# calculate movement from previous position
-	var dx = mesh.transform.origin - previous_position # movement from previous position
+	var dx = mesh.global_position - previous_position # movement from previous position
 	var v = dx / delta # velocity
 	spring_offset += dx # new offset, after base has moved
 
@@ -642,23 +691,23 @@ func linear_spring_physics(delta: float):
 	
 	spring_offset += s
 
-	spring_velocity = spring_velocity.limit_length( 200.0 * length )
+	# the spring works in world units, but strand length is in mesh units
+	var mesh_scale: float = pow(absf(mesh.global_basis.determinant()), 1.0 / 3.0)
+	var world_length: float = length * mesh_scale
 
-	spring_offset = spring_offset.limit_length(length / st * stretch)
+	spring_velocity = spring_velocity.limit_length( 200.0 * world_length )
 
-	send_physics(-st * spring_offset, sent_rot_offset)
+	spring_offset = spring_offset.limit_length(world_length / st * stretch)
 
-	previous_position = mesh.transform.origin
+	# the shader multiplies by the transposed model matrix, which applies the scale instead of removing it
+	send_physics(-st * spring_offset / (mesh_scale * mesh_scale), sent_rot_offset)
 
+	previous_position = mesh.global_position
 
-func short_angle(a):
-	return fmod(2 * a, 2 * PI) - a
 
 # calculate spring physics for rotational movement
 func rotational_spring_physics(delta: float):
 	if !physics_enabled:
-		return
-	if shells.size() == 0:
 		return
 	if Engine.is_editor_hint() and (!physics_preview || !preview_in_editor):
 		return
@@ -666,9 +715,12 @@ func rotational_spring_physics(delta: float):
 	var f = Vector3.ZERO
 	
 	# calculate rotation from previous position
-	var dp: Vector3 = mesh.transform.basis.get_euler() - previous_rotation # rotation from previous rotation
-	
-	dp = Vector3(short_angle(dp.x), short_angle(dp.y), short_angle(dp.z))
+	# around the mesh's own axes, which is the space the shader applies it in
+	var rotation: Quaternion = mesh.global_basis.get_rotation_quaternion()
+	var turn: Quaternion = previous_rotation.inverse() * rotation
+	if turn.w < 0.0:
+		turn = -turn # take the short way round
+	var dp: Vector3 = turn.get_axis() * turn.get_angle() if turn.w < 1.0 else Vector3.ZERO
 
 	var w: Vector3 = dp / delta # velocity
 	spring_rotation += dp # new offset, after base has rotated
@@ -685,4 +737,4 @@ func rotational_spring_physics(delta: float):
 
 	send_physics(sent_pos_offset, rotational_physics_scale * spring_rotation)
 
-	previous_rotation = mesh.transform.basis.get_euler()
+	previous_rotation = rotation
