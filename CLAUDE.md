@@ -39,7 +39,7 @@ The chain head is attached in one of two ways:
 - `target_surfaces` empty: appended to the end of the parent's `material_overlay` chain.
 - `target_surfaces` set (MeshInstance3D only): appended to the end of each listed surface override material's `next_pass` chain.
 
-Fur materials are tagged with the meta key `is_fur`. `remove_fur_material()` relies on that tag to cut the fur chain off without destroying user materials that precede it. Keep the tag on any material the addon creates. In game, `with_fur()` attaches to a copy of an existing material (it may be shared between meshes) and `without_fur()` restores the original. `_exit_tree()` removes the fur and requests `_ready()` again, so reparenting rebuilds it.
+Fur materials are tagged with the meta key `is_fur`. `remove_fur_material()` relies on that tag to cut the fur chain off without destroying user materials that precede it. Keep the tag on any material the addon creates. In game, `with_fur()` attaches to a copy of an existing material (it may be shared between meshes) and `without_fur()` restores the original. `_exit_tree()` removes the fur and requests `_ready()` again, so reparenting rebuilds it. The editor save notifications take the fur off while a scene is saved, so generated shells are never written to scenes or material files.
 
 ### Property setters drive everything
 

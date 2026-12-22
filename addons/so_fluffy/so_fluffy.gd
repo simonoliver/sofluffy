@@ -354,6 +354,9 @@ var lod_shells: Array[Material] = []
 # materials that were swapped for a private copy to attach fur to, by surface index or OVERLAY_SLOT
 var replaced_materials: Dictionary[int, Material] = {}
 
+# true while the fur is taken off for saving the scene
+var hidden_for_save: bool = false
+
 # linear spring physics state
 var previous_position: Vector3
 var spring_offset: Vector3 = Vector3.ZERO
@@ -380,6 +383,25 @@ func _validate_property(property: Dictionary):
 
 func _ready():
 	mesh = get_parent()
+	grow()
+
+
+# Generated materials must not end up in saved files: neither in the scene, nor in a material resource that the
+# fur is attached to. The editor sends these around saving a scene.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_EDITOR_PRE_SAVE:
+		hidden_for_save = mesh != null and !shells.is_empty()
+		if hidden_for_save:
+			clear_materials()
+			mesh.set_instance_shader_parameter("physics_pos_offset", null)
+			mesh.set_instance_shader_parameter("physics_rot_offset", null)
+	elif what == NOTIFICATION_EDITOR_POST_SAVE and hidden_for_save:
+		hidden_for_save = false
+		grow()
+
+
+# (re)build the fur from scratch
+func grow() -> void:
 	clear_materials()
 	create_materials()
 	lod_step = 0

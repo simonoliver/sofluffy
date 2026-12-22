@@ -123,6 +123,11 @@ func test_materials() -> void:
 		await physics_frame
 	check(fur_count(mesh_of(a).get_surface_override_material(0)) == 16, "fur is back after reparenting")
 
+	mesh_of(a).propagate_notification(Node.NOTIFICATION_EDITOR_PRE_SAVE)
+	check(mesh_of(a).get_surface_override_material(0) == shared, "fur is taken off for saving")
+	mesh_of(a).propagate_notification(Node.NOTIFICATION_EDITOR_POST_SAVE)
+	check(fur_count(mesh_of(a).get_surface_override_material(0)) == 16, "fur is back after saving")
+
 	a.call("clear_materials")
 	check(mesh_of(a).get_surface_override_material(0) == shared, "the original material is restored")
 	a.set("length", 0.2)
